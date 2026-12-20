@@ -10,6 +10,13 @@ it('keeps TLS verification on and allows valid pooler URLs',()=>{
  const options=connectionOptions('postgresql://postgres.test:encoded%40password@pooler.example:6543/postgres?sslmode=require');
  expect(options.ssl).toMatchObject({rejectUnauthorized:true});expect(options.connectionString).not.toContain('sslmode');
 });
+it('adds the official CA only for Supabase hosts and retains hostname verification',()=>{
+ const options=connectionOptions('postgresql://postgres.test:password@aws-0-ap-northeast-2.pooler.supabase.com:6543/postgres');
+ expect(options.ssl).toMatchObject({rejectUnauthorized:true});
+ expect(typeof options.ssl==='object'?options.ssl.ca:undefined).toEqual(expect.arrayContaining([expect.stringContaining('BEGIN CERTIFICATE')]));
+ const other=connectionOptions('postgresql://user:password@pooler.supabase.com.attacker.example:6543/postgres');
+ expect(typeof other.ssl==='object'?other.ssl.ca:undefined).toBeUndefined();
+});
 it('exposes only known codes and static messages, not raw database details',()=>{
  expect(connectionError({code:'28P01',message:'password=secret'}).code).toBe('28P01');
  expect(JSON.stringify(connectionError({code:'28P01',message:'password=secret'}))).not.toContain('secret');

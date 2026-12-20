@@ -36,7 +36,7 @@ Node.js 22 또는 24에서 `npm ci` 후 `.env.example`을 `.env.local`로 복사
 
 이미 Next.js 표준 이름으로 설정했다면 `NEXT_PUBLIC_SUPABASE_URL`과 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` 또는 `NEXT_PUBLIC_SUPABASE_ANON_KEY`도 지원합니다. 서버용 Secret key는 공개 접두사를 붙이지 않습니다. 인증 환경변수가 누락되거나 예시 값인 경우 화면에 해당 변수 이름을 표시하며 실제 키 값은 노출하지 않습니다.
 
-`DATABASE_URL`은 방·일정·채팅에 계속 필요합니다. Supabase Auth 전환으로 잘못된 PostgreSQL 연결 설정까지 해결되는 것은 아닙니다. DB TLS 검증을 유지하며 필요한 경우 `DATABASE_CA_CERT`에 Supabase CA 인증서를 지정합니다.
+`DATABASE_URL`은 방·일정·채팅에 계속 필요합니다. Supabase Auth 전환으로 잘못된 PostgreSQL 연결 설정까지 해결되는 것은 아닙니다. Supabase pooler/DB 호스트에는 공식 공개 CA 인증서를 기본으로 추가하며 TLS 인증서 및 호스트명 검증을 유지합니다. CA가 변경되거나 별도 인증서를 사용한다면 `DATABASE_CA_CERT`로 지정할 수 있습니다. 기본 CA 출처: https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt
 
 ## Supabase 마이그레이션 및 Auth 설정
 
