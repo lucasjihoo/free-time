@@ -1,6 +1,7 @@
 import 'server-only';
 import {createServerClient,parseCookieHeader,serializeCookieHeader,type CookieOptions} from '@supabase/ssr';
 import {createClient,type SupabaseClient,type User} from '@supabase/supabase-js';
+import {connectionError} from './connection-error';
 
 type Context={client:SupabaseClient;cookies:Map<string,{name:string;value:string;options:CookieOptions}>;user?:Promise<User|null>};
 const contexts=new WeakMap<Request,Context>();
@@ -43,7 +44,7 @@ export async function withAuthCookies(req:Request,handler:()=>Promise<Response>)
  let response:Response;
  try{response=await handler();}catch(error){
   reportAuthError('request',error);
-  response=Response.json({error:error instanceof AuthConfigurationError?error.message:'서버 연결 설정을 확인해주세요. 잠시 후 다시 시도해주세요.',code:error instanceof AuthConfigurationError?error.code:'SERVER_CONNECTION_ERROR'},{status:503});
+  response=Response.json(error instanceof AuthConfigurationError?{error:error.message,code:error.code}:connectionError(error),{status:503});
  }
  const headers=new Headers(response.headers);
  headers.set('Cache-Control','private, no-store');
