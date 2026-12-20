@@ -32,7 +32,7 @@ export default function AuthForm({initialMode='login',onDone}:{initialMode?:stri
   {error&&<div className="error" role="alert">{error}</div>}
   {info&&<p role="status">{info}</p>}
   <button className="primary full" disabled={busy}>{busy?'처리 중…':emailOnly?'이메일 보내기':['register','reapply'].includes(mode)?'가입신청하기':changing?'비밀번호 변경하기':mode==='admin-login'?'관리자 로그인':'로그인'}</button>
-  {!changing&&<div className="auth-switch"><button type="button" disabled={busy} onClick={()=>change(mode==='login'?'register':'login')}>{mode==='login'?'아직 계정이 없나요? 가입신청':'일반 로그인으로 돌아가기'}</button><button type="button" disabled={busy} onClick={()=>change('reapply')}>신청 거부·강퇴명단 해제 후 다시 신청</button></div>}
+  {!changing&&<div className="auth-switch"><button type="button" disabled={busy} onClick={()=>change(mode==='login'?'register':'login')}>{mode==='login'?'아직 계정이 없나요? 가입신청':'일반 로그인으로 돌아가기'}</button></div>}
   {!changing&&<div className="auth-switch"><button type="button" disabled={busy} onClick={()=>change('forgot')}>비밀번호 찾기</button></div>}
  </form>;
 }
