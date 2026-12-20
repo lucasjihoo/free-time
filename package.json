@@ -1,0 +1,42 @@
+{
+  "name": "free-time",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22 <25"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
+    "db:import": "node --env-file-if-exists=.env.local scripts/import-legacy.mjs",
+    "supabase": "supabase",
+    "db:plan": "supabase db push --remote --dry-run",
+    "db:push": "supabase db push --remote",
+    "db:history": "supabase migration list --remote"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.1",
+    "bcryptjs": "3.0.3",
+    "lucide-react": "^1.31.0",
+    "next": "16.5.3",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@types/node": "^22.19.19",
+    "@types/pg": "^8.15.6",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "supabase": "3.7.0",
+    "typescript": "^5.9.3",
+    "vitest": "5.1.2"
+  }
+}

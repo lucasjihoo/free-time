@@ -1,0 +1,23 @@
+import {readFile} from 'node:fs/promises';
+import {Pool} from 'pg';
+import {connectionOptions} from '../lib/server/connection.mjs';
+
+const pool=new Pool(connectionOptions(process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL));
+const client=await pool.connect();
+try {
+  const history=await client.query("SELECT to_regclass('free_time.schema_migrations') AS table_name");
+  if (history.rows[0].table_name) {
+    const applied=await client.query("SELECT 1 FROM free_time.schema_migrations WHERE version=$1",['0001_free_time']);
+    if (!applied.rowCount) throw new Error('Unrecognized schema version');
+    console.log('Application schema already applied.');
+  } else {
+    await client.query(await readFile(new URL('../supabase/migrations/20261220000100_free_time.sql',import.meta.url),'utf8'));
+    console.log('Applied 0001_free_time.');
+  }
+  await client.query(await readFile(new URL('../supabase/migrations/20261220000200_avatars.sql',import.meta.url),'utf8'));
+  console.log('Private avatars bucket configured.');
+} catch(error) {
+  await client.query('ROLLBACK').catch(()=>{});
+  console.error('Migration failed. Check project connection and SQL Editor. Error code:',error.code || 'configuration');
+  process.exitCode=1;
+} finally {client.release();await pool.end();}

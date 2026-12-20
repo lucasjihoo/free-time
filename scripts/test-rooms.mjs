@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+const base='http://127.0.0.1:3000',stamp=Date.now(),password=randomBytes(20).toString('hex');
+async function req(path,user,body){const r=await fetch(base+path,{method:body?'POST':'GET',headers:{...(user?{cookie:user.cookie}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};}
+const people=[];for(const n of ['a','b','c']){const r=await req('/api/auth',null,{action:'register',handle:'r'+n+stamp,password,confirmPassword:password,nickname:n,color:'#2465c4'});assert.equal(r.status,200);const u={cookie:r.cookie};u.uid=(await req('/api/data',u)).data.uid;people.push(u);}
+const [a,b,c]=people,rooms=(u,body)=>req('/api/rooms',u,body),data=(u,id)=>req('/api/data?room='+id,u),write=(u,id,body)=>req('/api/data',u,{...body,roomId:id});
+const free=(await rooms(a,{action:'create',name:'Free room',join_mode:'free',owner:c.uid})).data.id;
+assert.equal((await rooms(null)).data.rooms.find(r=>r.id===free).owner,a.uid);
+assert.equal((await data(b,free)).status,403);
+assert.equal((await rooms(b,{action:'join',roomId:free})).data.status,'member');
+assert.equal((await data(b,free)).status,200);
+const approval=(await rooms(a,{action:'create',name:'Approval room',join_mode:'approval'})).data.id;
+assert.equal((await rooms(b,{action:'join',roomId:approval})).data.status,'pending');
+assert.equal((await data(b,approval)).status,403);
+assert.equal((await rooms(c,{action:'approve',roomId:approval,uid:b.uid})).status,403);
+assert.equal((await req('/api/rooms?id='+approval,b)).status,403);
+assert.equal((await rooms(a,{action:'approve',roomId:approval,uid:b.uid})).status,200);
+assert.equal((await data(b,approval)).status,200);
+await rooms(c,{action:'join',roomId:approval});
+assert.equal((await rooms(a,{action:'reject',roomId:approval,uid:c.uid})).status,200);
+assert.equal((await data(c,approval)).status,403);
+assert.equal((await rooms(c,{action:'settings',roomId:approval,name:'Hijack',join_mode:'free'})).status,403);
+assert.equal((await rooms(a,{action:'settings',roomId:approval,name:'Changed',join_mode:'free'})).status,200);
+assert.equal((await rooms(c,{action:'join',roomId:approval})).data.status,'member');
+const event={action:'event',title:'Scoped event',date:'2027-01-02',time:'10:00'};
+assert.equal((await write(c,free,event)).status,403);
+assert.equal((await write(a,free,event)).status,200);
+const saved=(await data(a,free)).data.events[0];assert.ok(saved);
+assert.equal((await data(a,approval)).data.events.length,0);
+assert.equal((await req('/api/data',a)).data.events.length,0);
+assert.equal((await write(a,approval,{...event,id:saved.id})).status,403);
+assert.equal((await write(a,approval,{action:'delete',id:saved.id})).status,403);
+const letter={action:'letter',recipient:b.uid,title:'Invitation',body:'Private text',event_title:'Meeting',event_date:'2027-01-03',event_time:'12:00'};
+assert.equal((await write(a,free,{...letter,recipient:c.uid})).status,403);
+assert.equal((await write(a,free,letter)).status,200);
+const received=(await data(b,free)).data.letters[0];assert.ok(received);
+assert.equal((await write(b,approval,{action:'respond',id:received.id,status:'accepted'})).status,409);
+assert.equal((await write(b,free,{action:'respond',id:received.id,status:'accepted'})).status,200);
+assert.equal((await write(b,free,{action:'respond',id:received.id,status:'accepted'})).status,409);
+const after=(await data(a,free)).data.events;assert.equal(after.length,3);assert.equal(after.filter(e=>e.title==='Meeting'&&e.note==='').length,2);
+assert.equal((await data(a,approval)).data.events.length,0);
+
+console.log('PASS: room creation, pinned owner, free/approval join, owner-only approval/rejection/settings, membership access, event isolation, letter recipient isolation, atomic acceptance, duplicate prevention.');
