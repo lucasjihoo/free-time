@@ -34,6 +34,8 @@ Node.js 22 또는 24에서 `npm ci` 후 `.env.example`을 `.env.local`로 복사
 
 새로 추가된 **`SUPABASE_PUBLISHABLE_KEY`가 필수**입니다. Secret key를 대신 넣지 마세요. 이 앱은 키를 브라우저에 전달하지 않으므로 `NEXT_PUBLIC_` 접두사가 필요하지 않습니다. 환경변수를 변경한 후 Vercel에서 **Redeploy**합니다. `.env.local`과 비밀번호·키·데이터 백업은 커밋하지 않습니다.
 
+이미 Next.js 표준 이름으로 설정했다면 `NEXT_PUBLIC_SUPABASE_URL`과 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` 또는 `NEXT_PUBLIC_SUPABASE_ANON_KEY`도 지원합니다. 서버용 Secret key는 공개 접두사를 붙이지 않습니다. 인증 환경변수가 누락되거나 예시 값인 경우 화면에 해당 변수 이름을 표시하며 실제 키 값은 노출하지 않습니다.
+
 `DATABASE_URL`은 방·일정·채팅에 계속 필요합니다. Supabase Auth 전환으로 잘못된 PostgreSQL 연결 설정까지 해결되는 것은 아닙니다. DB TLS 검증을 유지하며 필요한 경우 `DATABASE_CA_CERT`에 Supabase CA 인증서를 지정합니다.
 
 ## Supabase 마이그레이션 및 Auth 설정
