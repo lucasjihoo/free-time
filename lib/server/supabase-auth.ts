@@ -1,0 +1,53 @@
+import 'server-only';
+import {createServerClient,parseCookieHeader,serializeCookieHeader,type CookieOptions} from '@supabase/ssr';
+import {createClient,type SupabaseClient,type User} from '@supabase/supabase-js';
+
+type Context={client:SupabaseClient;cookies:Map<string,{name:string;value:string;options:CookieOptions}>;user?:Promise<User|null>};
+const contexts=new WeakMap<Request,Context>();
+export function authSettings(){
+ const url=process.env.SUPABASE_URL;
+ const key=process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
+ if(!url||!key||url.includes('PROJECT_REF'))throw new Error('Supabase Auth configuration missing');
+ return {url,key};
+}
+export function authContext(req:Request):Context{
+ const cached=contexts.get(req);if(cached)return cached;
+ const {url,key}=authSettings(),pending:Context['cookies']=new Map();
+ const incoming=parseCookieHeader(req.headers.get('cookie')||'').map(c=>({name:c.name,value:c.value||''}));
+ const client=createServerClient(url,key,{
+  cookieOptions:{httpOnly:true,secure:new URL(req.url).protocol==='https:',sameSite:'lax',path:'/'},
+  cookies:{
+   getAll:()=>incoming,
+   setAll:values=>{for(const c of values){pending.set(c.name,c);const old=incoming.find(i=>i.name===c.name);if(old)old.value=c.value;else incoming.push({name:c.name,value:c.value});}},
+  },
+ });
+ const result={client,cookies:pending};contexts.set(req,result);return result;
+}
+export async function currentAuthUser(req:Request){
+ const context=authContext(req);
+ context.user??=context.client.auth.getUser().then(({data,error})=>{
+  if(error){if(error.status&&error.status>=500)throw error;return null;}
+  return data.user;
+ });
+ return context.user;
+}
+export async function withAuthCookies(req:Request,handler:()=>Promise<Response>){
+ let response:Response;
+ try{response=await handler();}catch(error){
+  reportAuthError('request',error);
+  response=Response.json({error:'서버 연결 설정을 확인해주세요. 잠시 후 다시 시도해주세요.'},{status:503});
+ }
+ const headers=new Headers(response.headers);
+ headers.set('Cache-Control','private, no-store');
+ for(const cookie of contexts.get(req)?.cookies.values()||[]){headers.append('Set-Cookie',serializeCookieHeader(cookie.name,cookie.value,cookie.options));}
+ return new Response(response.body,{status:response.status,headers});
+}
+export function anonymousAuthClient(){
+ const {url,key}=authSettings();
+ return createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
+}
+export function reportAuthError(operation:string,error:unknown){
+ const details=error&&typeof error==='object'?error as {name?:string;code?:string;status?:number}:{};
+ // Log only diagnostic codes, never passwords, tokens, email addresses or DB URLs.
+ console.error('[supabase-auth]',{operation,name:details.name||'Error',code:details.code||'configuration_or_connection',status:details.status});
+}

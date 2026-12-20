@@ -20,8 +20,8 @@
     "db:history": "supabase migration list --remote"
   },
   "dependencies": {
+    "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.120.1",
-    "bcryptjs": "3.0.3",
     "lucide-react": "^1.31.0",
     "next": "16.5.3",
     "pg": "8.23.1",

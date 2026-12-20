@@ -1,9 +1,10 @@
+import {withAuthCookies} from '../../../lib/server/supabase-auth';
 export const runtime = 'nodejs';
 import {database,sessionUser,sameOrigin,limit} from '../../auth-server';
 export const dynamic='force-dynamic';
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 const peerOK=async(peer:string,uid:string)=>peer!==uid&&!!await database().prepare('SELECT uid FROM profiles WHERE uid=?').bind(peer).first();
-export async function GET(req:Request){
+async function GETImpl(req:Request){
  const uid=await sessionUser(req);if(!uid)return reply({error:'로그인이 필요합니다.'},401);
  const db=database(),q=new URL(req.url).searchParams,peer=q.get('peer');
  if(!peer){const rows=await db.prepare('WITH mine AS (SELECT *,CASE WHEN sender=? THEN recipient ELSE sender END AS peer FROM chat_messages WHERE sender=? OR recipient=?), ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY peer ORDER BY seq DESC) AS rank,SUM(CASE WHEN recipient=? AND read_at=0 THEN 1 ELSE 0 END) OVER (PARTITION BY peer) AS unread FROM mine) SELECT peer,body,created_at,unread FROM ranked WHERE rank=1 ORDER BY seq DESC').bind(uid,uid,uid,uid).all();return reply({conversations:rows.results});}
@@ -17,7 +18,7 @@ export async function GET(req:Request){
  const read=await db.prepare('SELECT COALESCE(MAX(seq),0) AS through FROM chat_messages WHERE sender=? AND recipient=? AND read_at>0').bind(uid,peer).first<{through:number}>();
  return reply({messages,hasMore:rows.results.length>50,peerReadThrough:read?.through||0});
 }
-export async function POST(req:Request){
+async function POSTImpl(req:Request){
  if(!sameOrigin(req))return reply({error:'허용되지 않은 요청입니다.'},403);
  const uid=await sessionUser(req);if(!uid)return reply({error:'로그인이 필요합니다.'},401);
  try{
@@ -38,3 +39,7 @@ export async function POST(req:Request){
  return reply({message});
  }catch{return reply({error:'메시지를 처리하지 못했습니다. 다시 시도해주세요.'},500);}
 }
+
+export async function GET(req:Request){return withAuthCookies(req,()=>GETImpl(req));}
+
+export async function POST(req:Request){return withAuthCookies(req,()=>POSTImpl(req));}

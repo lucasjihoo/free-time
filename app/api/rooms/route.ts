@@ -1,15 +1,16 @@
+import {withAuthCookies} from '../../../lib/server/supabase-auth';
 export const runtime = 'nodejs';
 import {database,sessionUser,sameOrigin,limit} from '../../auth-server';
 import {getRoom,isMember} from '../../room-server';
 export const dynamic='force-dynamic';
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
-export async function GET(req:Request){
+async function GETImpl(req:Request){
  const uid=await sessionUser(req),db=database(),id=new URL(req.url).searchParams.get('id');
  if(id){const room=await getRoom(id);if(!room)return reply({error:'방을 찾을 수 없습니다.'},404);if(!uid||room.owner!==uid)return reply({error:'방장만 관리할 수 있습니다.'},403);
  const members=await db.prepare('SELECT m.uid,m.status,m.joined_at,p.nickname,p.handle,p.color,p.avatar_key FROM room_members m JOIN profiles p ON p.uid=m.uid WHERE m.room_id=? ORDER BY m.joined_at').bind(id).all();return reply({room,members:members.results});}
  const rooms=await db.prepare("SELECT r.*,p.nickname AS owner_name,p.handle AS owner_handle,(SELECT COUNT(*) FROM room_members WHERE room_id=r.id AND status='member') AS member_count,COALESCE((SELECT status FROM room_members WHERE room_id=r.id AND uid=?),'none') AS membership FROM rooms r JOIN profiles p ON p.uid=r.owner ORDER BY CASE WHEN r.id='moa-original' THEN 0 ELSE 1 END,r.created_at DESC").bind(uid||'').all();return reply({rooms:rooms.results});
 }
-export async function POST(req:Request){
+async function POSTImpl(req:Request){
  if(!sameOrigin(req))return reply({error:'허용되지 않은 요청입니다.'},403);
  const uid=await sessionUser(req);if(!uid)return reply({error:'로그인해주세요.'},401);
  try{
@@ -36,3 +37,7 @@ export async function POST(req:Request){
  return reply({error:'잘못된 요청입니다.'},400);
  }catch{return reply({error:'방 정보를 저장하지 못했습니다.'},500);}
 }
+
+export async function GET(req:Request){return withAuthCookies(req,()=>GETImpl(req));}
+
+export async function POST(req:Request){return withAuthCookies(req,()=>POSTImpl(req));}

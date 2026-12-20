@@ -2,7 +2,7 @@ import 'server-only';
 import type {PoolClient, QueryResultRow} from 'pg';
 import {getPool} from './connection.mjs';
 
-const tables = new Set(['profiles','credentials','sessions','auth_limits','rooms','room_members','events','letters','chat_messages']);
+const tables = new Set(['user_presence','profiles','credentials','sessions','auth_limits','rooms','room_members','events','letters','chat_messages']);
 
 // Only developer-authored SQL is accepted here. Values always use parameters.
 // Qualify application tables into the non-public schema and translate the old

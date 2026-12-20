@@ -16,6 +16,13 @@ try {
   }
   await client.query(await readFile(new URL('../supabase/migrations/20261220000200_avatars.sql',import.meta.url),'utf8'));
   console.log('Private avatars bucket configured.');
+  const authMigration=await client.query("SELECT 1 FROM free_time.schema_migrations WHERE version=$1",['0003_supabase_auth']);
+  if(!authMigration.rowCount){
+    await client.query('BEGIN');
+    await client.query(await readFile(new URL('../supabase/migrations/20261220000300_supabase_auth.sql',import.meta.url),'utf8'));
+    await client.query('COMMIT');
+    console.log('Supabase Auth identity mapping configured.');
+  }
 } catch(error) {
   await client.query('ROLLBACK').catch(()=>{});
   console.error('Migration failed. Check project connection and SQL Editor. Error code:',error.code || 'configuration');

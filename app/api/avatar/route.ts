@@ -1,10 +1,11 @@
+import {withAuthCookies} from '../../../lib/server/supabase-auth';
 export const runtime = 'nodejs';
 import {avatarStorage} from '../../../lib/server/storage';
 import {database,sessionUser,sameOrigin,limit} from '../../auth-server';
 export const dynamic='force-dynamic';
 
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
-export async function GET(req:Request){
+async function GETImpl(req:Request){
  if(!await sessionUser(req))return reply({error:'로그인이 필요합니다.'},401);
  const uid=new URL(req.url).searchParams.get('user');if(!uid)return new Response(null,{status:404});
  const profile=await database().prepare('SELECT avatar_key FROM profiles WHERE uid=?').bind(uid).first<{avatar_key:string}>();
@@ -12,7 +13,7 @@ export async function GET(req:Request){
  const {data:object,error}=await avatarStorage().download(profile.avatar_key);if(error||!object)return new Response(null,{status:404});
  return new Response(object,{headers:{'Content-Type':object.type||'image/jpeg','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"}});
 }
-export async function POST(req:Request){
+async function POSTImpl(req:Request){
  if(!sameOrigin(req))return reply({error:'허용되지 않은 요청입니다.'},403);
  const uid=await sessionUser(req);if(!uid)return reply({error:'로그인이 필요합니다.'},401);
  const old=await database().prepare('SELECT avatar_key FROM profiles WHERE uid=?').bind(uid).first<{avatar_key:string}>();if(!old)return reply({error:'프로필이 필요합니다.'},400);
@@ -41,3 +42,7 @@ export async function POST(req:Request){
  if(old.avatar_key)await avatarStorage().remove([old.avatar_key]);return reply({ok:true});
  }catch{return reply({error:'사진을 저장하지 못했습니다. 다시 시도해주세요.'},500);}
 }
+
+export async function GET(req:Request){return withAuthCookies(req,()=>GETImpl(req));}
+
+export async function POST(req:Request){return withAuthCookies(req,()=>POSTImpl(req));}

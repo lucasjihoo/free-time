@@ -2,6 +2,11 @@ import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {randomBytes,randomUUID} from 'node:crypto';
 vi.mock('server-only',()=>({}));
+vi.mock('@supabase/ssr',async(importOriginal)=>{const actual=await importOriginal<typeof import('@supabase/ssr')>();const {fakeClient}=await import('./fake-auth');return {...actual,createServerClient:(_url:unknown,_key:unknown,options:any)=>fakeClient(options.cookies)};});
+vi.mock('@supabase/supabase-js',async()=>{const {fakeClient}=await import('./fake-auth');return {createClient:()=>fakeClient()};});
+import {accounts,calls,requestRefresh} from './fake-auth';
+import * as confirm from '../app/auth/confirm/route';
+import * as callback from '../app/auth/callback/route';
 vi.mock('../lib/server/connection.mjs',async()=>{
   const {testPool}=await import('./postgres');return {getPool:()=>testPool};
 });
@@ -40,12 +45,17 @@ const snapshot=(u:User,id:string)=>call('/api/data?room='+id,u);
 const write=(u:User,id:string,body:Record<string,unknown>)=>call('/api/data',u,{...body,roomId:id});
 
 beforeAll(async()=>{
-  await pg.exec('CREATE ROLE anon; CREATE ROLE authenticated;');
+  process.env.SUPABASE_URL='https://test.supabase.co';process.env.SUPABASE_PUBLISHABLE_KEY='test-public';process.env.SUPABASE_SECRET_KEY='test-secret';
+  await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,raw_user_meta_data jsonb); CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;");
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000100_free_time.sql',import.meta.url),'utf8'));
+  await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000300_supabase_auth.sql',import.meta.url),'utf8'));
   for(const name of ['alice','bob','charlie']){
-    const result=await call('/api/auth',undefined,{action:'register',handle:name,password,confirmPassword:password,nickname:name,color:'#2465c4'});
+    const result=await call('/api/auth',undefined,{action:'register',handle:name,email:name+'@example.test',password,confirmPassword:password,nickname:name,color:'#2465c4'});
     expect(result.status,result.data.error).toBe(200);
-    const user={cookie:result.cookie.split(';')[0],uid:'',handle:name};
+    expect(result.data.confirmationRequired).toBe(true);expect(result.cookie).toBe('');
+    const account=[...accounts.values()].find(a=>a.email===name+'@example.test')!;
+    const verified=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=signup&token_hash='+account.id));
+    const user={cookie:verified.headers.get('set-cookie')!.split(';')[0],uid:'',handle:name};
     user.uid=(await call('/api/data',user)).data.uid;users.push(user);
   }
 });
@@ -60,21 +70,52 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    await pg.exec('RESET ROLE');
    expect(compileQuery("SELECT '?' FROM profiles WHERE uid=?")).toBe("SELECT '?' FROM free_time.profiles WHERE uid=$1");
  });
- it('enforces username/password sessions, duplicate IDs, rate limits and rejects platform-header claims',async()=>{
+ it('uses verified Supabase identity and ignores legacy sessions or platform-header claims',async()=>{
    const a=users[0];
    expect((await call('/api/data')).status).toBe(401);
-   expect((await call('/api/data',undefined,undefined,{'oai-authenticated-user-id':a.uid})).status).toBe(401);
-   expect((await call('/api/auth',undefined,{action:'claim',password,confirmPassword:password},{'oai-authenticated-user-id':a.uid})).status).toBe(400);
-   expect((await call('/api/auth',undefined,undefined,{'oai-authenticated-user-id':a.uid})).data).toEqual({signedIn:false});
-   expect((await call('/api/auth',undefined,{action:'register',handle:'ALICE',password,confirmPassword:password,nickname:'dup',color:'#2465c4'})).status).toBe(409);
-   const saved=await database().prepare('SELECT password_hash FROM credentials WHERE uid=?').bind(a.uid).first<{password_hash:string}>();
-   expect(saved!.password_hash).not.toBe(password);
+   expect((await call('/api/data',undefined,undefined,{'oai-authenticated-user-id':a.uid,cookie:'free_time_session=forged'})).status).toBe(401);
+   expect((await call('/api/auth',undefined,{action:'claim',password,confirmPassword:password})).status).toBe(400);
    expect((await call('/api/auth',undefined,{action:'login',handle:'alice',password:'wrong-password'})).status).toBe(401);
    const login=await call('/api/auth',undefined,{action:'login',handle:'ALICE',password});
-   expect(login.status).toBe(200);expect(login.cookie).toContain('HttpOnly');expect(login.cookie).toContain('SameSite=Lax');
+   expect(login.status).toBe(200);expect(login.cookie).toContain('HttpOnly');expect(login.cookie).toContain('SameSite=Lax');expect(JSON.stringify(login.data)).not.toContain('@example.test');
+   expect((await pg.query('SELECT * FROM free_time.credentials')).rows).toEqual([]);
+   expect((await pg.query('SELECT * FROM free_time.sessions')).rows).toEqual([]);
    expect((await call('/api/auth',a,{action:'logout'},{origin:'https://elsewhere.example'})).status).toBe(403);
-   for(let i=0;i<10;i++)expect((await call('/api/auth',undefined,{action:'login',handle:'unknown',password})).status).toBe(401);
-   expect((await call('/api/auth',undefined,{action:'login',handle:'unknown',password})).status).toBe(429);
+   requestRefresh();const refreshed=await call('/api/data',a);expect(refreshed.status).toBe(200);expect(refreshed.cookie).toContain('sb-test-auth-token=');
+ });
+ it('requires email confirmation and rolls back duplicate handles without attaching identities',async()=>{
+   const b={action:'register',handle:'pending',email:'pending@example.test',password,confirmPassword:password,nickname:'pending',color:'#2465c4'};
+   expect((await call('/api/auth',undefined,{...b,email:''})).status).toBe(400);
+   expect((await call('/api/auth',undefined,b)).data.confirmationRequired).toBe(true);
+   expect((await call('/api/auth',undefined,{action:'login',handle:b.handle,password})).status).toBe(403);
+   const before=(await pg.query('SELECT * FROM auth.users')).rows.length;
+   expect((await call('/api/auth',undefined,{...b,email:'another@example.test',handle:'ALICE'})).status).toBe(500);
+   expect((await pg.query('SELECT * FROM auth.users')).rows.length).toBe(before);
+   const account=[...accounts.values()].find(a=>a.email===b.email)!;
+   const response=await callback.GET(new Request('http://localhost:3000/auth/callback?code='+account.id+'&next=https://evil.example'));
+   expect(response.headers.get('location')).toBe('http://localhost:3000/?auth=confirmed');
+   expect((await call('/api/auth',undefined,{action:'login',handle:b.handle,password})).status).toBe(200);
+   const invalid=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=recovery&token_hash=bad'));
+   expect(invalid.headers.get('location')).toBe('http://localhost:3000/?auth=error');
+ });
+ it('keeps email lookup server-only and identity RPC scoped to the JWT subject',async()=>{
+   const a=users[0];
+   await pg.exec('SET ROLE anon');await expect(pg.query("SELECT public.free_time_login_email('alice')")).rejects.toThrow();await pg.exec('RESET ROLE');
+   await pg.exec('SET ROLE authenticated');await expect(pg.query("SELECT public.free_time_login_email('alice')")).rejects.toThrow();await pg.exec('RESET ROLE');
+   await pg.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[a.uid]);await pg.exec('SET ROLE authenticated');
+   expect((await pg.query<{uid:string}>('SELECT public.free_time_identity() AS uid')).rows[0].uid).toBe(a.uid);await pg.exec('RESET ROLE');
+   expect((await call('/api/data',a)).data.users.every((u:any)=>u.email===undefined&&u.auth_user_id===undefined)).toBe(true);
+ });
+ it('supports recovery email, confirmation resend, and recovery password changes via Supabase',async()=>{
+   expect((await call('/api/auth',undefined,{action:'forgot',email:'nobody@example.test'})).data.emailSent).toBe(true);
+   expect((await call('/api/auth',undefined,{action:'resend',email:'pending@example.test'})).data.emailSent).toBe(true);
+   expect(calls.find(c=>c.operation==='resetPasswordForEmail')).toMatchObject({args:{options:{redirectTo:'http://localhost:3000/auth/callback?next=recovery'}}});
+   expect((await call('/api/auth',undefined,{action:'reset-password',password,confirmPassword:password})).status).toBe(401);
+   const account=[...accounts.values()].find(a=>a.email==='pending@example.test')!;
+   const response=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=recovery&token_hash='+account.id));
+   expect(response.headers.get('location')).toBe('http://localhost:3000/?reset-password=1');
+   const result=await call('/api/auth',{uid:account.id,handle:'pending',cookie:response.headers.get('set-cookie')!.split(';')[0]},{action:'reset-password',password,confirmPassword:password});
+   expect(result.data.reauthenticate).toBe(true);
  });
  it('handles free/approval rooms, owner controls and event isolation',async()=>{
    const [a,b,c]=users;
@@ -135,7 +176,7 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await call('/api/presence',a,{visible:true,idleFor:0})).status).toBe(200);
    const profile=(await call('/api/data',a)).data.users.find((u:{uid:string})=>u.uid===a.uid);
    expect(profile.presence).toBe('online');expect(profile.token_hash).toBeUndefined();
-   await database().prepare('UPDATE sessions SET last_active=? WHERE uid=?').bind(Date.now()-301000,a.uid).run();
+   await database().prepare('UPDATE user_presence SET last_active=? WHERE uid=?').bind(Date.now()-301000,a.uid).run();
    expect((await call('/api/data',a)).data.users.find((u:{uid:string})=>u.uid===a.uid).presence).toBe('idle');
  });
  it('uploads private avatars through the server with validation and owner-only mutation',async()=>{
@@ -150,14 +191,17 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await avatar.GET(new Request('http://localhost:3000/api/avatar?user='+a.uid))).status).toBe(401);
    expect((await call('/api/avatar',a,{action:'remove',uid:b.uid})).status).toBe(200);expect(photos.size).toBe(0);
  });
- it('revokes all old sessions on password change and persists login credentials',async()=>{
+ it('delegates password changes and global sign-out to Supabase',async()=>{
    const a=users[0],nextPassword=randomBytes(20).toString('hex');
    const other=await call('/api/auth',undefined,{action:'login',handle:a.handle,password});
    const changed=await call('/api/auth',a,{action:'password',currentPassword:password,password:nextPassword,confirmPassword:nextPassword});
    expect(changed.status).toBe(200);
    expect((await call('/api/data',a)).status).toBe(401);
    expect((await call('/api/data',{...a,cookie:other.cookie.split(';')[0]})).status).toBe(401);
-   const current={...a,cookie:changed.cookie.split(';')[0]};
+   expect(changed.data.reauthenticate).toBe(true);
+   expect(calls.some(c=>c.operation==='updateUser')).toBe(true);
+   const fresh=await call('/api/auth',undefined,{action:'login',handle:a.handle,password:nextPassword});
+   const current={...a,cookie:fresh.cookie.split(';')[0]};
    expect((await call('/api/data',current)).status).toBe(200);
    expect((await call('/api/auth',current,{action:'logout'})).status).toBe(200);
    expect((await call('/api/data',current)).status).toBe(401);

@@ -1,3 +1,4 @@
+import {withAuthCookies} from '../../../lib/server/supabase-auth';
 export const runtime = 'nodejs';
 import {getRoom,isMember,allProfiles} from '../../room-server';
 import {sessionUser,sameOrigin} from '../../auth-server';
@@ -8,7 +9,7 @@ const json = (x: unknown, status = 200) => Response.json(x, {status, headers:{'C
 const textOK = (v:unknown,max:number):v is string => typeof v==='string' && v.trim().length>0 && v.length<=max;
 const dateOK = (v:unknown):v is string => typeof v==='string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0,10)===v;
 const timeOK = (v:unknown):v is string => typeof v==='string' && /^(?:|(?:[01]\d|2[0-3]):[0-5]\d)$/.test(v);
-export async function GET(req: Request) {
+async function GETImpl(req: Request) {
  const uid = await sessionUser(req);
  if (!uid) return json({error:'로그인이 필요합니다.'},401);
  const roomId=new URL(req.url).searchParams.get('room');
@@ -19,7 +20,7 @@ export async function GET(req: Request) {
  const [events,letters,members]=await Promise.all([db().prepare('SELECT * FROM events WHERE room_id=? ORDER BY date,time').bind(roomId).all(),db().prepare('SELECT * FROM letters WHERE room_id=? AND (sender=? OR recipient=?) ORDER BY created DESC').bind(roomId,uid,uid).all(),db().prepare("SELECT uid FROM room_members WHERE room_id=? AND status='member'").bind(roomId).all()]);
  return json({uid,users:users.results,events:events.results,letters:letters.results,room,memberIds:members.results.map(m=>m.uid)});
 }
-export async function POST(req: Request) {
+async function POSTImpl(req: Request) {
  const uid = await sessionUser(req);
  if (!uid) return json({error:'로그인이 필요합니다.'},401);
  if (!sameOrigin(req)) return json({error:'허용되지 않은 요청입니다.'},403);
@@ -75,3 +76,7 @@ export async function POST(req: Request) {
  return json({ok:true});
  }catch(e){if(isUniqueViolation(e))return json({error:'이미 사용 중인 아이디이거나 처리된 요청입니다.'},409);return json({error:'저장하지 못했습니다. 잠시 후 다시 시도해주세요.'},500);}
 }
+
+export async function GET(req:Request){return withAuthCookies(req,()=>GETImpl(req));}
+
+export async function POST(req:Request){return withAuthCookies(req,()=>POSTImpl(req));}
