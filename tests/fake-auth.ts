@@ -36,8 +36,8 @@ export function fakeClient(cookies?:Cookies){
    async updateUser(args:{password:string}){calls.push({operation:'updateUser',args});const a=user();if(!a)return error('session_not_found',401);a.password=args.password;return {data:{user:a},error:null};},
    async resetPasswordForEmail(email:string,options:unknown){calls.push({operation:'resetPasswordForEmail',args:{email,options}});return {error:null};},
    async resend(args:unknown){calls.push({operation:'resend',args});return {error:null};},
-   async verifyOtp(args:{token_hash:string;type:string}){calls.push({operation:'verifyOtp',args});const a=accounts.get(args.token_hash);if(!a)return error('otp_expired');a.email_confirmed_at=new Date().toISOString();issue(a.id);return {data:{user:a},error:null};},
-   async exchangeCodeForSession(code:string){calls.push({operation:'exchangeCodeForSession',args:code});const a=accounts.get(code);if(!a)return error('flow_state_not_found');a.email_confirmed_at=new Date().toISOString();issue(a.id);return {data:{user:a},error:null};},
+   async verifyOtp(args:{token_hash:string;type:string}){calls.push({operation:'verifyOtp',args});const a=accounts.get(args.token_hash);if(!a)return error('otp_expired');a.email_confirmed_at=new Date().toISOString();await testPool.query('UPDATE auth.users SET email_confirmed_at=$1 WHERE id=$2',[a.email_confirmed_at,a.id]);issue(a.id);return {data:{user:a},error:null};},
+   async exchangeCodeForSession(code:string){calls.push({operation:'exchangeCodeForSession',args:code});const a=accounts.get(code);if(!a)return error('flow_state_not_found');a.email_confirmed_at=new Date().toISOString();await testPool.query('UPDATE auth.users SET email_confirmed_at=$1 WHERE id=$2',[a.email_confirmed_at,a.id]);issue(a.id);return {data:{user:a},error:null};},
   },
  };
 }

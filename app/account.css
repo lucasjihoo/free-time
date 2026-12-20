@@ -2,6 +2,7 @@
 .account-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto;flex-shrink:0}
 .account-actions>button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:9px 16px;font-size:14px;white-space:nowrap;border-radius:10px}
 .account-actions>button:disabled{opacity:.6;cursor:wait}
+.account-admin-link{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;color:#4776a9;font-size:13px;text-decoration:none;padding:6px}
 .sidebar .profile-button{margin-top:auto;width:100%;flex-shrink:0;padding:18px 0 4px;min-height:72px}
 .profile-button>span{flex:1;min-width:0}
 .profile-button strong,.profile-button small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -11,6 +12,8 @@
  .mobile-topbar{gap:8px}
  .mobile-topbar .account-actions>button{min-height:44px;padding:8px 12px;font-size:13px}
  .mobile-topbar .account-actions{gap:6px}
+ .account-admin-link{width:36px;min-height:44px;padding:0}
+ .account-admin-link>span{display:none}
  .mobile-nav>button:first-child{color:#4776a9}
 }
 @media(max-width:360px){

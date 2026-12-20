@@ -3,7 +3,7 @@ export const runtime = 'nodejs';
 import {database,sessionUser,sameOrigin,limit} from '../../auth-server';
 export const dynamic='force-dynamic';
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
-const peerOK=async(peer:string,uid:string)=>peer!==uid&&!!await database().prepare('SELECT uid FROM profiles WHERE uid=?').bind(peer).first();
+const peerOK=async(peer:string,uid:string)=>peer!==uid&&!!await database().prepare("SELECT uid FROM memberships WHERE uid=? AND status='approved'").bind(peer).first();
 async function GETImpl(req:Request){
  const uid=await sessionUser(req);if(!uid)return reply({error:'로그인이 필요합니다.'},401);
  const db=database(),q=new URL(req.url).searchParams,peer=q.get('peer');

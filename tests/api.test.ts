@@ -17,6 +17,7 @@ vi.mock('../lib/server/storage',()=>({avatarStorage:()=>({
   async remove(keys:string[]){keys.forEach(key=>photos.delete(key));return {data:[],error:null};},
 })}));
 import * as auth from '../app/api/auth/route';
+import * as admin from '../app/api/admin/route';
 import * as rooms from '../app/api/rooms/route';
 import * as data from '../app/api/data/route';
 import * as chat from '../app/api/chat/route';
@@ -26,7 +27,7 @@ import {database,compileQuery} from '../lib/server/database';
 import {pg} from './postgres';
 
 const handlers:Record<string,{GET?:(r:Request)=>Promise<Response>;POST?:(r:Request)=>Promise<Response>}>=
-  {'/api/auth':auth,'/api/rooms':rooms,'/api/data':data,'/api/chat':chat,'/api/presence':presence,'/api/avatar':avatar};
+  {'/api/admin':admin,'/api/auth':auth,'/api/rooms':rooms,'/api/data':data,'/api/chat':chat,'/api/presence':presence,'/api/avatar':avatar};
 type User={cookie:string;uid:string;handle:string};
 const password=randomBytes(20).toString('hex');
 const users:User[]=[];
@@ -46,9 +47,10 @@ const write=(u:User,id:string,body:Record<string,unknown>)=>call('/api/data',u,{
 
 beforeAll(async()=>{
   process.env.SUPABASE_URL='https://test.supabase.co';process.env.SUPABASE_PUBLISHABLE_KEY='test-public';process.env.SUPABASE_SECRET_KEY='test-secret';
-  await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,raw_user_meta_data jsonb); CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;");
+  await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb); CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;");
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000100_free_time.sql',import.meta.url),'utf8'));
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000300_supabase_auth.sql',import.meta.url),'utf8'));
+  await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000400_member_approval.sql',import.meta.url),'utf8'));
   for(const name of ['alice','bob','charlie']){
     const result=await call('/api/auth',undefined,{action:'register',handle:name,email:name+'@example.test',password,confirmPassword:password,nickname:name,color:'#2465c4'});
     expect(result.status,result.data.error).toBe(200);
@@ -56,6 +58,7 @@ beforeAll(async()=>{
     const account=[...accounts.values()].find(a=>a.email===name+'@example.test')!;
     const verified=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=signup&token_hash='+account.id));
     const user={cookie:verified.headers.get('set-cookie')!.split(';')[0],uid:'',handle:name};
+    await pg.query("UPDATE free_time.memberships SET status='approved' WHERE uid=$1",[account.id]);
     user.uid=(await call('/api/data',user)).data.uid;users.push(user);
   }
 });
@@ -93,8 +96,8 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await pg.query('SELECT * FROM auth.users')).rows.length).toBe(before);
    const account=[...accounts.values()].find(a=>a.email===b.email)!;
    const response=await callback.GET(new Request('http://localhost:3000/auth/callback?code='+account.id+'&next=https://evil.example'));
-   expect(response.headers.get('location')).toBe('http://localhost:3000/?auth=confirmed');
-   expect((await call('/api/auth',undefined,{action:'login',handle:b.handle,password})).status).toBe(200);
+   expect(response.headers.get('location')).toBe('http://localhost:3000/?membership=pending');
+   expect((await call('/api/auth',undefined,{action:'login',handle:b.handle,password})).data.code).toBe('MEMBERSHIP_PENDING');
    const invalid=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=recovery&token_hash=bad'));
    expect(invalid.headers.get('location')).toBe('http://localhost:3000/?auth=error');
  });
@@ -190,6 +193,70 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect(response.status).toBe(200);expect(response.headers.get('content-type')).toBe('image/png');expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
    expect((await avatar.GET(new Request('http://localhost:3000/api/avatar?user='+a.uid))).status).toBe(401);
    expect((await call('/api/avatar',a,{action:'remove',uid:b.uid})).status).toBe(200);expect(photos.size).toBe(0);
+ });
+ it('supports administrator approval, rejection, roles, bans and explicit reapplication',async()=>{
+   async function applicant(handle:string,email:string){
+    const result=await call('/api/auth',undefined,{action:'register',handle,email,password,confirmPassword:password,nickname:handle,color:'#2465c4',role:'admin',status:'approved'});
+    expect(result.status,result.data.error).toBe(200);expect(result.data.approvalRequired).toBe(true);
+    const account=[...accounts.values()].find(a=>a.email===email)!;
+    const verified=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=signup&token_hash='+account.id));
+    return {cookie:verified.headers.get('set-cookie')!.split(';')[0],uid:account.id,handle};
+   }
+   expect((await call('/api/admin')).status).toBe(403);
+   expect((await call('/api/admin',users[1])).status).toBe(403);
+   const owner=await applicant('site_admin','resumetson@gmail.com');
+   const adminLogin=await call('/api/auth',undefined,{action:'admin-login',handle:'resumetson@gmail.com',password});
+   expect(adminLogin.status,adminLogin.data.error).toBe(200);expect(adminLogin.data.role).toBe('admin');
+   const review=(body:unknown,actor=owner)=>call('/api/admin',actor,body);
+   expect((await review({action:'role',uid:owner.uid,role:'member'})).status).toBe(409);
+   expect((await review({action:'ban',uid:owner.uid})).status).toBe(409);
+   expect((await call('/api/admin',owner,{action:'approve',uid:users[1].uid},{origin:'https://elsewhere.example'})).status).toBe(403);
+   const member=await applicant('applicant','application@example.test');
+   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).data.code).toBe('MEMBERSHIP_PENDING');
+   expect((await call('/api/data',member)).status).toBe(401);
+   expect((await call('/api/chat',member)).status).toBe(401);
+   expect((await room(member,{action:'create',name:'Denied',join_mode:'free'})).status).toBe(401);
+   expect((await review({action:'approve',uid:member.uid,actor:owner.uid},member)).status).toBe(403);
+   expect((await call('/api/data',users[1])).data.users.some((u:{uid:string})=>u.uid===member.uid)).toBe(false);
+   const pending=(await call('/api/admin',owner)).data.members.find((m:{uid:string})=>m.uid===member.uid);
+   expect(pending).toMatchObject({status:'pending',role:'member',email:'application@example.test',email_verified:true});
+   const approvals=await Promise.all([1,2].map(()=>review({action:'approve',uid:member.uid})));
+   expect(approvals.map(r=>r.status).sort()).toEqual([200,409]);
+   const admitted=await call('/api/auth',undefined,{action:'login',handle:member.handle,password});
+   expect(admitted.status).toBe(200);expect(admitted.data.role).toBe('member');
+   member.cookie=admitted.cookie.split(';')[0];
+   expect((await call('/api/data',member)).status).toBe(200);
+   expect((await call('/api/auth',undefined,{action:'admin-login',handle:member.handle,password})).status).toBe(403);
+   expect((await review({action:'role',uid:member.uid,role:'admin'})).status).toBe(200);
+   expect((await call('/api/admin',member)).status).toBe(200);
+   expect((await review({action:'role',uid:member.uid,role:'member'})).status).toBe(200);
+   expect((await call('/api/admin',member)).status).toBe(403);
+   const rejected=await applicant('rejected','rejected@example.test');
+   expect((await review({action:'reject',uid:rejected.uid,reason:'Review declined'})).status).toBe(200);
+   expect((await call('/api/auth',undefined,{action:'login',handle:rejected.handle,password})).data.code).toBe('MEMBERSHIP_REJECTED');
+   expect((await call('/api/auth',undefined,{action:'reapply',handle:rejected.handle,password})).data.approvalRequired).toBe(true);
+   expect((await review({action:'ban',uid:member.uid,reason:'Policy violation'})).status).toBe(200);
+   expect((await call('/api/data',member)).status).toBe(401);
+   expect((await call('/api/chat',member)).status).toBe(401);
+   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).data.code).toBe('MEMBERSHIP_BANNED');
+   expect((await call('/api/auth',undefined,{action:'reapply',handle:member.handle,password})).status).toBe(403);
+   expect((await call('/api/auth',undefined,{action:'register',handle:'new_handle',email:'APPLICATION@example.test',password,confirmPassword:password,nickname:'new',color:'#2465c4'})).data.code).toBe('MEMBERSHIP_BANNED');
+   await expect(pg.query('INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ($1,$2,$3)',[randomUUID(),'APPLICATION@example.test',JSON.stringify({handle:'direct_bypass',role:'admin'})])).rejects.toThrow('Registration is blocked');
+   expect((await call('/api/admin',owner)).data.blocked.some((b:{uid:string})=>b.uid===member.uid)).toBe(true);
+   expect((await review({action:'unban',uid:member.uid})).status).toBe(200);
+   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).data.code).toBe('MEMBERSHIP_WITHDRAWN');
+   expect((await call('/api/auth',undefined,{action:'reapply',handle:member.handle,password})).data.approvalRequired).toBe(true);
+   expect((await review({action:'approve',uid:member.uid})).status).toBe(200);
+   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).status).toBe(200);
+   await pg.exec('SET ROLE authenticated');
+   await expect(pg.query("UPDATE free_time.memberships SET role='admin'")).rejects.toThrow();
+   await expect(pg.query("SELECT free_time.admin_membership_action('x','role','x','admin','')")).rejects.toThrow();
+   await pg.exec('RESET ROLE');
+   expect((await pg.query('SELECT * FROM free_time.member_audit')).rows.length).toBeGreaterThan(5);
+   expect((await review({action:'role',uid:member.uid,role:'admin'})).status).toBe(200);
+   const demotions=await Promise.all([owner.uid,member.uid].map(uid=>review({action:'role',uid,role:'member'})));
+   expect(demotions.filter(r=>r.status===200)).toHaveLength(1);
+   expect((await pg.query("SELECT uid FROM free_time.memberships WHERE status='approved' AND role='admin'")).rows).toHaveLength(1);
  });
  it('delegates password changes and global sign-out to Supabase',async()=>{
    const a=users[0],nextPassword=randomBytes(20).toString('hex');

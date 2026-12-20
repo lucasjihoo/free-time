@@ -1,11 +1,8 @@
 import {database} from '../lib/server/database';
-import {authContext,currentAuthUser} from '../lib/server/supabase-auth';
+import {currentMembership} from '../lib/server/membership';
 export {database} from '../lib/server/database';
 export async function sessionUser(req:Request){
- const user=await currentAuthUser(req);if(!user||!user.email_confirmed_at)return null;
- const {data,error}=await authContext(req).client.rpc('free_time_identity');
- if(error)throw error;
- return typeof data==='string'?data:null;
+ const member=await currentMembership(req);return member?.status==='approved'?member.uid:null;
 }
 export function sameOrigin(req:Request){return req.headers.get('sec-fetch-site')!=='cross-site'&&(!req.headers.get('origin')||req.headers.get('origin')===new URL(req.url).origin);}
 // Application action quotas only. Authentication rate limiting belongs to Supabase.

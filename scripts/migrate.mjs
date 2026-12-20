@@ -23,6 +23,13 @@ try {
     await client.query('COMMIT');
     console.log('Supabase Auth identity mapping configured.');
   }
+  const approvalMigration=await client.query("SELECT 1 FROM free_time.schema_migrations WHERE version=$1",['0004_member_approval']);
+  if(!approvalMigration.rowCount){
+    await client.query('BEGIN');
+    await client.query(await readFile(new URL('../supabase/migrations/20261220000400_member_approval.sql',import.meta.url),'utf8'));
+    await client.query('COMMIT');
+    console.log('Membership approval and administrator management configured.');
+  }
 } catch(error) {
   await client.query('ROLLBACK').catch(()=>{});
   console.error('Migration failed. Check project connection and SQL Editor. Error code:',error.code || 'configuration');
