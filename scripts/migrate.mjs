@@ -44,6 +44,13 @@ try {
     await client.query('COMMIT');
     console.log('Fresh registration after unban configured.');
   }
+  const withdrawalMigration=await client.query("SELECT 1 FROM free_time.schema_migrations WHERE version=$1",['0007_self_withdrawal']);
+  if(!withdrawalMigration.rowCount){
+    await client.query('BEGIN');
+    await client.query(await readFile(new URL('../supabase/migrations/20261220000700_self_withdrawal.sql',import.meta.url),'utf8'));
+    await client.query('COMMIT');
+    console.log('Self-service account withdrawal configured.');
+  }
 } catch(error) {
   await client.query('ROLLBACK').catch(()=>{});
   console.error('Migration failed. Check project connection and SQL Editor. Error code:',error.code || 'configuration');

@@ -13,7 +13,7 @@ export default function AuthForm({initialMode='login',onDone}:{initialMode?:stri
   try{
    const values=Object.fromEntries(new FormData(e.currentTarget));
    const r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...values,action:mode})});
-   const d=await r.json() as {error?:string;message?:string;confirmationRequired?:boolean;approvalRequired?:boolean;emailSent?:boolean};if(!r.ok)throw Error(d.error||'요청을 처리하지 못했습니다.');
+   const d=await r.json() as {error?:string;code?:string;message?:string;confirmationRequired?:boolean;approvalRequired?:boolean;emailSent?:boolean};if(d.code==='MEMBERSHIP_WITHDRAWING'){window.location.assign('/?account=withdrawal-pending');return;}if(!r.ok)throw Error(d.error||'요청을 처리하지 못했습니다.');
    if(d.confirmationRequired||d.emailSent||d.approvalRequired){setInfo(d.message||'이메일을 확인해주세요.');return;}
    if(mode==='admin-login'){window.location.assign('/admin');return;}
    await onDone(d.message||'로그인했습니다.');

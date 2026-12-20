@@ -54,6 +54,7 @@ export async function POST(req:Request){return withAuthCookies(req,async()=>{
   }
   if(error)return failure('login',error);
   const member=data.user?await membershipForAuth(data.user.id):null;
+  if(member?.status==='withdrawing')return reply({error:membershipMessage('withdrawing'),code:'MEMBERSHIP_WITHDRAWING'},409);
   if(b.action==='reapply'&&member&&['rejected','withdrawn'].includes(member.status)){
    const changed=await database().prepare("UPDATE memberships SET status='pending',role='member',requested_at=?,reviewed_at=NULL,reviewed_by=NULL,reason='' WHERE uid=? AND status IN ('rejected','withdrawn') AND NOT EXISTS(SELECT 1 FROM blocked_emails WHERE email=?) RETURNING uid").bind(Date.now(),member.uid,email.toLowerCase()).first();
    await client.auth.signOut({scope:'local'});

@@ -18,6 +18,7 @@ vi.mock('../lib/server/storage',()=>({avatarStorage:()=>({
 })}));
 import * as auth from '../app/api/auth/route';
 import * as admin from '../app/api/admin/route';
+import * as accountApi from '../app/api/account/route';
 import * as rooms from '../app/api/rooms/route';
 import * as data from '../app/api/data/route';
 import * as chat from '../app/api/chat/route';
@@ -27,7 +28,7 @@ import {database,compileQuery} from '../lib/server/database';
 import {pg} from './postgres';
 
 const handlers:Record<string,{GET?:(r:Request)=>Promise<Response>;POST?:(r:Request)=>Promise<Response>}>=
-  {'/api/admin':admin,'/api/auth':auth,'/api/rooms':rooms,'/api/data':data,'/api/chat':chat,'/api/presence':presence,'/api/avatar':avatar};
+  {'/api/account':accountApi,'/api/admin':admin,'/api/auth':auth,'/api/rooms':rooms,'/api/data':data,'/api/chat':chat,'/api/presence':presence,'/api/avatar':avatar};
 type User={cookie:string;uid:string;handle:string};
 const password=randomBytes(20).toString('hex');
 const users:User[]=[];
@@ -54,6 +55,7 @@ beforeAll(async()=>{
   await call('/api/auth',undefined,{action:'register',handle:'site_admin',email:'resumetson@gmail.com',password,confirmPassword:password,nickname:'site_admin',color:'#2465c4'});
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000500_no_email_confirmation.sql',import.meta.url),'utf8'));
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000600_fresh_registration_after_unban.sql',import.meta.url),'utf8'));
+  await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000700_self_withdrawal.sql',import.meta.url),'utf8'));
   for(const name of ['alice','bob','charlie']){
     const result=await call('/api/auth',undefined,{action:'register',handle:name,email:name+'@example.test',password,confirmPassword:password,nickname:name,color:'#2465c4'});
     expect(result.status,result.data.error).toBe(200);
@@ -312,6 +314,69 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    const demotions=await Promise.all([owner.uid,member.uid].map(uid=>review({action:'role',uid,role:'member'})));
    expect(demotions.filter(r=>r.status===200)).toHaveLength(1);
    expect((await pg.query("SELECT uid FROM free_time.memberships WHERE status='approved' AND role='admin'")).rows).toHaveLength(1);
+ });
+ it('withdraws only the authenticated member, deletes Auth and cleans membership atomically',async()=>{
+   const administrator=(await pg.query<{auth_user_id:string}>("SELECT p.auth_user_id FROM free_time.memberships m JOIN free_time.profiles p ON p.uid=m.uid WHERE m.role='admin' AND m.status='approved'")).rows[0];
+   const adminAccount=accounts.get(administrator.auth_user_id)!;
+   const adminLogin=await call('/api/auth',undefined,{action:'admin-login',handle:adminAccount.email,password:adminAccount.password});
+   const operator={uid:adminAccount.id,handle:'admin',cookie:adminLogin.cookie.split(';')[0]};
+   const withdrawal={action:'withdraw',currentPassword:password,confirmation:'회원탈퇴'};
+   expect((await call('/api/account',undefined,withdrawal)).status).toBe(401);
+   const last=await call('/api/account',operator,{...withdrawal,currentPassword:adminAccount.password});
+   expect(last.status).toBe(409);expect(accounts.has(operator.uid)).toBe(true);
+   const registration=await call('/api/auth',undefined,{action:'register',handle:'leaving_member',email:'leaving@example.test',password,confirmPassword:password,nickname:'Leaving',color:'#2465c4'});
+   expect(registration.status).toBe(200);
+   const leavingAccount=[...accounts.values()].find(a=>a.email==='leaving@example.test')!;
+   expect((await call('/api/admin',operator,{action:'approve',uid:leavingAccount.id})).status).toBe(200);
+   const login=await call('/api/auth',undefined,{action:'login',handle:'leaving_member',password});
+   const leaving={uid:leavingAccount.id,handle:'leaving_member',cookie:login.cookie.split(';')[0]};
+   expect((await call('/api/account',leaving,withdrawal,{origin:'https://elsewhere.example'})).status).toBe(403);
+   expect((await call('/api/account',leaving,{...withdrawal,currentPassword:'incorrect-password'})).status).toBe(401);
+   expect((await call('/api/account',leaving,{...withdrawal,confirmation:'wrong'})).status).toBe(400);
+   await call('/api/presence',leaving,{visible:true,idleFor:0});
+   const ownedRoom=(await room(leaving,{action:'create',name:'Preserved history',join_mode:'approval'})).data.id;
+   failNextAuthDeletion();
+   expect((await call('/api/account',leaving,withdrawal)).status).toBe(503);
+   expect(accounts.has(leaving.uid)).toBe(true);
+   expect((await call('/api/data',leaving)).status).toBe(200);
+   const result=await call('/api/account',leaving,{...withdrawal,uid:users[1].uid});
+   expect(result.status,result.data.error).toBe(200);expect(result.cookie).toContain('Max-Age=0');
+   expect(accounts.has(leaving.uid)).toBe(false);expect(accounts.has(users[1].uid)).toBe(true);
+   expect((await pg.query('SELECT * FROM free_time.memberships WHERE uid=$1',[leaving.uid])).rows).toHaveLength(0);
+   expect((await pg.query('SELECT * FROM free_time.user_presence WHERE uid=$1',[leaving.uid])).rows).toHaveLength(0);
+   expect((await pg.query('SELECT * FROM free_time.blocked_emails WHERE uid=$1',[leaving.uid])).rows).toHaveLength(0);
+   expect((await pg.query("SELECT * FROM free_time.member_audit WHERE target=$1 AND action='self_withdraw'",[leaving.uid])).rows).toHaveLength(1);
+   expect((await call('/api/data',leaving)).status).toBe(401);
+   const freshPassword='fresh-password-after-self-withdrawal';
+   const fresh=await call('/api/auth',undefined,{action:'register',handle:'leaving_member',email:'leaving@example.test',password:freshPassword,confirmPassword:freshPassword,nickname:'New applicant',color:'#2465c4'});
+   expect(fresh.status).toBe(200);
+   const freshAccount=[...accounts.values()].find(a=>a.email==='leaving@example.test')!;
+   expect(freshAccount.id).not.toBe(leaving.uid);
+   expect((await pg.query('SELECT owner FROM free_time.rooms WHERE id=$1',[ownedRoom])).rows[0]).toEqual({owner:leaving.uid});
+   await pg.exec('SET ROLE authenticated');
+   await expect(pg.query('SELECT free_time.start_self_withdrawal($1,$2)',[freshAccount.id,randomUUID()])).rejects.toThrow();
+   await pg.exec('RESET ROLE');
+ });
+ it('serializes self-withdrawal with administrator demotion and can retry expired attempts',async()=>{
+   const admins=(await pg.query<{auth_user_id:string}>("SELECT p.auth_user_id FROM free_time.memberships m JOIN free_time.profiles p ON p.uid=m.uid WHERE m.role='admin' AND m.status='approved'")).rows;
+   const adminAccount=accounts.get(admins[0].auth_user_id)!;
+   // An expired attempt remains ineligible for normal app access, but can be claimed again.
+   const candidate=[...accounts.values()].find(a=>a.email==='leaving@example.test')!;
+   await pg.query("UPDATE free_time.memberships SET status='withdrawing',withdrawal_started=$1,withdrawal_token=$2 WHERE uid=$3",[Date.now()-61000,randomUUID(),candidate.id]);
+   const resumed=await pg.query<{result:{ok:boolean}}> ('SELECT free_time.start_self_withdrawal($1,$2) AS result',[candidate.id,randomUUID()]);
+   expect(resumed.rows[0].result.ok).toBe(true);
+   const duplicate=await pg.query<{result:{status:number}}> ('SELECT free_time.start_self_withdrawal($1,$2) AS result',[candidate.id,randomUUID()]);
+   expect(duplicate.rows[0].result.status).toBe(409);
+   const resumeLogin=await call('/api/auth',undefined,{action:'login',handle:'leaving_member',password:candidate.password});
+   expect(resumeLogin.data.code).toBe('MEMBERSHIP_WITHDRAWING');
+   expect(resumeLogin.cookie).toContain('sb-test-auth-token=');
+   await pg.query("UPDATE free_time.memberships SET status='approved',role='admin',withdrawal_started=NULL,withdrawal_token=NULL WHERE uid=$1",[candidate.id]);
+   const decisions=await Promise.all([
+    database().prepare('SELECT free_time.start_self_withdrawal(?,?) AS result').bind(candidate.id,randomUUID()).first<{result:{ok?:boolean}}>(),
+    database().prepare('SELECT free_time.admin_membership_action(?,?,?,?,?) AS result').bind(adminAccount.id,'role',adminAccount.id,'member','').first<{result:{ok?:boolean}}>(),
+   ]);
+   expect(decisions.filter(d=>d?.result.ok)).toHaveLength(1);
+   expect((await pg.query("SELECT uid FROM free_time.memberships WHERE role='admin' AND status='approved'")).rows).toHaveLength(1);
  });
  it('delegates password changes and global sign-out to Supabase',async()=>{
    const a=users[0],nextPassword=randomBytes(20).toString('hex');

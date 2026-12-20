@@ -8,6 +8,9 @@
 .profile-button strong,.profile-button small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .profile-button>svg{flex-shrink:0;color:#3478cb}
 .profile-button:hover strong{color:#286bc8}
+.withdraw-link{display:block;width:100%;border-top:1px solid #eadfe2;margin-top:22px;padding:18px 0 0;color:#ae4052;font-size:14px;min-height:44px}
+.withdraw-notice{background:#fff3ef;border:1px solid #f3d7ce;border-radius:10px;padding:15px;font-size:14px;line-height:1.8;color:#8b5144;margin:18px 0}
+.withdraw-form>p{font-size:15px;line-height:1.8;color:#637991}.withdraw-submit{background:#b44555!important}
 @media(max-width:760px){
  .mobile-topbar{gap:8px}
  .mobile-topbar .account-actions>button{min-height:44px;padding:8px 12px;font-size:13px}
