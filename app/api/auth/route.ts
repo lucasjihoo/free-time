@@ -46,7 +46,7 @@ export async function POST(req:Request){return withAuthCookies(req,async()=>{
   const emailLogin=b.action==='admin-login'&&emailOK(handle);
   if((!emailLogin&&!/^[a-z0-9_]{3,20}$/.test(handle))||typeof b.password!=='string'||!b.password||b.password.length>128)return reply({error:'아이디와 비밀번호를 확인해주세요.'},400);
   let email=handle;
-  if(!emailLogin){const lookup=await supabaseAdmin().rpc('free_time_login_email',{requested_handle:handle});if(lookup.error)throw lookup.error;email=typeof lookup.data==='string'?lookup.data:'unknown-user@invalid.example';}
+  if(!emailLogin){const lookup=await supabaseAdmin().rpc('free_time_login_email',{requested_handle:handle});if(lookup.error)throw lookup.error;if(!lookup.data&&await database().prepare('SELECT 1 FROM blocked_emails b JOIN profiles p ON p.uid=b.uid WHERE p.handle=?').bind(handle).first())return reply({error:membershipMessage('banned'),code:'MEMBERSHIP_BANNED'},403);email=typeof lookup.data==='string'?lookup.data:'unknown-user@invalid.example';}
   const {data,error}=await client.auth.signInWithPassword({email,password:b.password});
   if(error?.code==='email_not_confirmed'){
    const pending=await database().prepare('SELECT m.status FROM memberships m JOIN profiles p ON p.uid=m.uid JOIN auth.users u ON u.id=p.auth_user_id WHERE lower(u.email)=?').bind(email.toLowerCase()).first<{status:string}>();

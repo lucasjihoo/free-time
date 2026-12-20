@@ -37,6 +37,13 @@ try {
     await client.query('COMMIT');
     console.log('Approval-only registration configured. Disable email confirmations in Auth configuration separately.');
   }
+  const freshMigration=await client.query("SELECT 1 FROM free_time.schema_migrations WHERE version=$1",['0006_fresh_registration_after_unban']);
+  if(!freshMigration.rowCount){
+    await client.query('BEGIN');
+    await client.query(await readFile(new URL('../supabase/migrations/20261220000600_fresh_registration_after_unban.sql',import.meta.url),'utf8'));
+    await client.query('COMMIT');
+    console.log('Fresh registration after unban configured.');
+  }
 } catch(error) {
   await client.query('ROLLBACK').catch(()=>{});
   console.error('Migration failed. Check project connection and SQL Editor. Error code:',error.code || 'configuration');

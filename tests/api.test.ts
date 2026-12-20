@@ -4,7 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 vi.mock('server-only',()=>({}));
 vi.mock('@supabase/ssr',async(importOriginal)=>{const actual=await importOriginal<typeof import('@supabase/ssr')>();const {fakeClient}=await import('./fake-auth');return {...actual,createServerClient:(_url:unknown,_key:unknown,options:any)=>fakeClient(options.cookies)};});
 vi.mock('@supabase/supabase-js',async()=>{const {fakeClient}=await import('./fake-auth');return {createClient:()=>fakeClient()};});
-import {accounts,calls,requestRefresh} from './fake-auth';
+import {accounts,calls,requestRefresh,failNextAuthDeletion} from './fake-auth';
 import * as confirm from '../app/auth/confirm/route';
 import * as callback from '../app/auth/callback/route';
 vi.mock('../lib/server/connection.mjs',async()=>{
@@ -53,6 +53,7 @@ beforeAll(async()=>{
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000400_member_approval.sql',import.meta.url),'utf8'));
   await call('/api/auth',undefined,{action:'register',handle:'site_admin',email:'resumetson@gmail.com',password,confirmPassword:password,nickname:'site_admin',color:'#2465c4'});
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000500_no_email_confirmation.sql',import.meta.url),'utf8'));
+  await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000600_fresh_registration_after_unban.sql',import.meta.url),'utf8'));
   for(const name of ['alice','bob','charlie']){
     const result=await call('/api/auth',undefined,{action:'register',handle:name,email:name+'@example.test',password,confirmPassword:password,nickname:name,color:'#2465c4'});
     expect(result.status,result.data.error).toBe(200);
@@ -216,6 +217,8 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
  });
  it('supports administrator approval, rejection, roles, bans and explicit reapplication',async()=>{
    async function applicant(handle:string,email:string){
+    const existing=[...accounts.values()].find(a=>a.email===email);
+    if(existing){const signedIn=await call('/api/auth',undefined,{action:'login',handle,password});expect(signedIn.status).toBe(200);return {cookie:signedIn.cookie.split(';')[0],uid:existing.id,handle};}
     const result=await call('/api/auth',undefined,{action:'register',handle,email,password,confirmPassword:password,nickname:handle,color:'#2465c4',role:'admin',status:'approved'});
     expect(result.status,result.data.error).toBe(200);expect(result.data.approvalRequired).toBe(true);
     const account=[...accounts.values()].find(a=>a.email===email)!;
@@ -259,7 +262,12 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await review({action:'reject',uid:rejected.uid,reason:'Review declined'})).status).toBe(200);
    expect((await call('/api/auth',undefined,{action:'login',handle:rejected.handle,password})).data.code).toBe('MEMBERSHIP_REJECTED');
    expect((await call('/api/auth',undefined,{action:'reapply',handle:rejected.handle,password})).data.approvalRequired).toBe(true);
+   const previousUid=member.uid;
+   const previousRoom=(await room(member,{action:'create',name:'Previous private room',join_mode:'approval'})).data.id;
+   await call('/api/chat',member,{action:'send',peer:users[1].uid,body:'Private old identity',clientId:randomUUID()});
    expect((await review({action:'ban',uid:member.uid,reason:'Policy violation'})).status).toBe(200);
+   expect(accounts.has(previousUid)).toBe(false);
+   expect((await pg.query('SELECT auth_user_id FROM free_time.profiles WHERE uid=$1',[previousUid])).rows[0]).toEqual({auth_user_id:null});
    expect((await call('/api/data',member)).status).toBe(401);
    expect((await call('/api/chat',member)).status).toBe(401);
    expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).data.code).toBe('MEMBERSHIP_BANNED');
@@ -268,10 +276,33 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    await expect(pg.query('INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ($1,$2,$3)',[randomUUID(),'APPLICATION@example.test',JSON.stringify({handle:'direct_bypass',role:'admin'})])).rejects.toThrow('Registration is blocked');
    expect((await call('/api/admin',owner)).data.blocked.some((b:{uid:string})=>b.uid===member.uid)).toBe(true);
    expect((await review({action:'unban',uid:member.uid})).status).toBe(200);
-   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).data.code).toBe('MEMBERSHIP_WITHDRAWN');
-   expect((await call('/api/auth',undefined,{action:'reapply',handle:member.handle,password})).data.approvalRequired).toBe(true);
+   expect((await pg.query('SELECT * FROM free_time.blocked_emails WHERE uid=$1',[previousUid])).rows).toHaveLength(0);
+   expect((await pg.query('SELECT * FROM free_time.memberships WHERE uid=$1',[previousUid])).rows).toHaveLength(0);
+   const freshPassword='brand-new-password-for-new-account';
+   const application={action:'register',handle:member.handle,email:'APPLICATION@example.test',password:freshPassword,confirmPassword:freshPassword,nickname:'New member',color:'#f07832'};
+   const joined=await call('/api/auth',undefined,application);
+   expect(joined.status,joined.data.error).toBe(200);expect(joined.data.approvalRequired).toBe(true);
+   const fresh=[...accounts.values()].find(a=>a.email==='application@example.test')!;
+   expect(fresh.id).not.toBe(previousUid);
+   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password:freshPassword})).data.code).toBe('MEMBERSHIP_PENDING');
+   member.uid=fresh.id;
    expect((await review({action:'approve',uid:member.uid})).status).toBe(200);
-   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).status).toBe(200);
+   const freshLogin=await call('/api/auth',undefined,{action:'login',handle:member.handle,password:freshPassword});
+   expect(freshLogin.status).toBe(200);member.cookie=freshLogin.cookie.split(';')[0];
+   expect((await snapshot(member,previousRoom)).status).toBe(403);
+   expect((await call('/api/chat?peer='+users[1].uid,member)).data.messages).toEqual([]);
+   expect((await call('/api/auth',undefined,{action:'login',handle:member.handle,password})).status).toBe(401);
+   // Failed Auth deletion keeps the block intact; unban retries before clearing it.
+   const interrupted=await applicant('retry_cleanup','retry-cleanup@example.test');
+   await review({action:'approve',uid:interrupted.uid});
+   failNextAuthDeletion();
+   expect((await review({action:'ban',uid:interrupted.uid})).status).toBe(503);
+   expect((await pg.query('SELECT * FROM free_time.blocked_emails WHERE uid=$1',[interrupted.uid])).rows).toHaveLength(1);
+   failNextAuthDeletion();
+   expect((await review({action:'unban',uid:interrupted.uid})).status).toBe(503);
+   expect((await pg.query('SELECT * FROM free_time.blocked_emails WHERE uid=$1',[interrupted.uid])).rows).toHaveLength(1);
+   expect((await review({action:'unban',uid:interrupted.uid})).status).toBe(200);
+   expect(accounts.has(interrupted.uid)).toBe(false);
    await pg.exec('SET ROLE authenticated');
    await expect(pg.query("UPDATE free_time.memberships SET role='admin'")).rejects.toThrow();
    await expect(pg.query("SELECT free_time.admin_membership_action('x','role','x','admin','')")).rejects.toThrow();
