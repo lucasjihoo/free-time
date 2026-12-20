@@ -4,14 +4,14 @@
 
 - 배포: https://free-time-livid.vercel.app
 - 저장소: https://github.com/lucasjihoo/free-time
-- **Supabase Auth**: 이메일 가입·인증, 비밀번호 검증·재설정, 로그인 세션
+- **Supabase Auth**: 이메일 계정, 비밀번호 검증·재설정, 로그인 세션
 - **Supabase PostgreSQL**: 프로필, 방, 일정, 편지, 채팅, 접속 상태
 - **Supabase Storage**: 비공개 `avatars` 버킷
 
 ## 가입과 로그인
 
 1. 이메일, 아이디, 닉네임, 색상, 비밀번호로 **가입신청**합니다.
-2. Supabase가 보낸 메일에서 이메일을 인증합니다.
+2. 이메일 인증 없이 관리자 승인을 기다립니다.
 3. 관리자 승인 후 **일반회원**으로 이용하며, 기존처럼 **아이디 + 비밀번호**로 로그인합니다.
 
 ## 관리자와 가입 승인
@@ -19,10 +19,10 @@
 관리자 주소는 **https://free-time-livid.vercel.app/admin**입니다. 사이트 오른쪽 위의 관리자 버튼으로도 들어갈 수 있습니다. 관리자 로그인은 이메일 또는 아이디와 기존 비밀번호를 사용합니다.
 
 - 등급: **관리자 / 일반회원** 두 가지
-- 최초 관리자: **`resumetson@gmail.com`**. 기존 계정이 있다면 마이그레이션에서 지정하며, 새 계정은 해당 이메일로 신청한 뒤 Supabase 이메일 인증을 완료해야 이용할 수 있습니다. 비밀번호를 코드에 만들거나 저장하지 않습니다.
+- 최초 관리자: **`resumetson@gmail.com`**의 기존 계정에 지정되어 있습니다. 이메일 인증을 없앤 뒤에는 입력한 이메일 주소만으로 관리자 권한을 자동 부여하지 않습니다. 모든 신규 계정은 일반회원 승인 대기로 시작하며, 기존 관리자가 등급을 변경합니다. 비밀번호를 코드에 만들거나 저장하지 않습니다.
 - 전체 회원: 승인된 회원 목록·이메일·등급 표시, 등급 변경과 강제탈퇴
 - 가입신청: 승인 대기·거부·재신청 가능 상태를 표시하고 승인 또는 거부. 승인하면 일반회원이 됩니다.
-- 로그인: 미승인·거부·강제탈퇴 상태별 안내. 이메일 인증과 관리자 승인은 별도 조건입니다.
+- 로그인: 미승인·거부·강제탈퇴 상태별 안내. 이메일 인증은 요구하지 않으며 관리자 승인이 이용 조건입니다.
 - 강퇴명단: 이메일을 소문자/공백 제거 기준으로 차단합니다. 가입 API뿐 아니라 Auth 사용자 생성 트리거에서도 차단합니다. 다른 이메일을 사용하는 동일인을 식별하는 기능은 아닙니다.
 - 강퇴명단 삭제: 자동 복구되지 않습니다. 로그인 화면의 **다시 신청**에서 기존 아이디·비밀번호로 신청하고 관리자 승인을 받아야 합니다. 거부된 신청도 같은 방식으로 재신청할 수 있습니다.
 - 기존 세션이 남아 있어도 매 요청에서 회원 상태와 관리자 권한을 다시 확인합니다. 강제탈퇴는 앱 이용 자격을 즉시 차단하며 Auth 계정과 과거 방·일정·대화 기록은 보존합니다.
@@ -74,20 +74,19 @@ npx supabase config push --remote
 - `20261220000200_avatars.sql`: 비공개 사진 버킷
 - `20261220000300_supabase_auth.sql`: Auth 연결, 프로필 트리거, 로그인 RPC, 접속 상태
 - `20261220000400_member_approval.sql`: 가입 승인, 관리자 등급, 강퇴명단, 관리 작업 기록
+- `20261220000500_no_email_confirmation.sql`: 신규 계정의 이메일 기반 관리자 자동 부여 제거
 
 `supabase/config.jsonc`에는 이 앱이 관리하는 Auth 설정만 선언했습니다. 선언하지 않은 원격 설정은 유지합니다. Dashboard에서 확인할 설정:
 
-- Email provider 활성화, **Confirm email 활성화**
+- Email provider 활성화, **Confirm email 비활성화** (`auth.email.enable_confirmations=false`)
 - Site URL: `https://free-time-livid.vercel.app`
 - Redirect URLs: `https://free-time-livid.vercel.app/auth/callback`, `https://free-time-livid.vercel.app/auth/callback?next=recovery`
 - 로컬 개발 시 `http://localhost:3000/auth/callback` 및 `?next=recovery` 버전도 허용
 - 비밀번호 최소 길이: 10
 
-현재 프로젝트는 기본 Supabase 메일을 사용하며 `/auth/callback`에서 PKCE 코드를 교환합니다. 가입/재설정을 요청한 브라우저에서 링크를 열어야 합니다. 무료 플랜의 기본 발송 서비스는 템플릿 수정을 제한하므로 사용자 정의 템플릿은 원격 설정에 포함하지 않았습니다.
+가입 인증 메일은 발송하지 않습니다. Supabase Auth는 새 계정을 자동 확인 처리하지만, 앱의 승인 대기 상태는 유지되어 관리자가 승인하기 전에는 이용할 수 없습니다. 기존 미인증 신청도 관리자 승인 시 Admin API로 활성화합니다. Auth의 확인 상태는 실제 이메일 소유권 확인을 의미하지 않습니다.
 
-Custom SMTP를 연결한 뒤 다른 기기에서도 링크를 열려면 **Authentication → Email Templates**의 Confirm signup과 Reset password에 각각 `supabase/templates/confirmation.html`, `supabase/templates/recovery.html` 내용을 설정합니다. `/auth/confirm`이 일회용 토큰을 Supabase에 검증하고 로그인 쿠키를 설정합니다. 이 템플릿은 Site URL로 돌아오므로 로컬 전용 프로젝트에서는 Site URL도 로컬 주소로 바꿉니다.
-
-**일반 사용자에게 인증 메일을 보내려면 Custom SMTP를 설정해야 합니다.** Supabase 기본 발송 서비스는 프로젝트 팀원 주소 등으로 제한되며 발송량 제한도 있습니다. 회원가입 시 이메일 전송 오류가 나면 SMTP 설정과 Auth 로그를 확인합니다. [Supabase SMTP 안내](https://supabase.com/docs/guides/auth/auth-smtp)
+비밀번호 찾기는 계속 이메일 링크를 사용합니다. 일반 사용자에게 재설정 메일을 보내려면 Custom SMTP 설정이 필요할 수 있습니다. [Supabase SMTP 안내](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ## 실행·검증·배포
 
@@ -100,7 +99,7 @@ npm run build
 
 Vercel에서 저장소를 Import하고 Framework는 Next.js, Root Directory는 저장소 루트, Node.js는 24.x로 설정합니다. 빌드는 `npm run build`, 출력 디렉터리는 기본값입니다.
 
-자동 테스트는 PGlite의 실제 PostgreSQL 엔진으로 프로필 트리거·RPC 접근 제한·방 승인·일정 격리·동시 편지 수락·채팅·접속 상태를 검증합니다. Supabase Auth 및 Storage 네트워크는 테스트 대역을 사용합니다. **실제 인증 메일 수신과 Vercel 로그인 성공을 보장하는 검사는 아닙니다.** 배포 후 실제 이메일 가입 → 메일 인증 → 아이디 로그인 → 방 만들기 → 비밀번호 재설정을 확인합니다.
+자동 테스트는 PGlite의 실제 PostgreSQL 엔진으로 프로필 트리거·RPC 접근 제한·방 승인·일정 격리·동시 편지 수락·채팅·접속 상태를 검증합니다. Supabase Auth 및 Storage 네트워크는 테스트 대역을 사용합니다. **실제 인증 메일 수신과 Vercel 로그인 성공을 보장하는 검사는 아닙니다.** 배포 후 가입신청 → 관리자 승인 → 아이디 로그인 → 방 만들기 → 비밀번호 재설정을 확인합니다.
 
 ## 기존 데이터
 

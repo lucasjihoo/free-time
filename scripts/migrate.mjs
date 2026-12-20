@@ -30,6 +30,13 @@ try {
     await client.query('COMMIT');
     console.log('Membership approval and administrator management configured.');
   }
+  const noEmailMigration=await client.query("SELECT 1 FROM free_time.schema_migrations WHERE version=$1",['0005_no_email_confirmation']);
+  if(!noEmailMigration.rowCount){
+    await client.query('BEGIN');
+    await client.query(await readFile(new URL('../supabase/migrations/20261220000500_no_email_confirmation.sql',import.meta.url),'utf8'));
+    await client.query('COMMIT');
+    console.log('Approval-only registration configured. Disable email confirmations in Auth configuration separately.');
+  }
 } catch(error) {
   await client.query('ROLLBACK').catch(()=>{});
   console.error('Migration failed. Check project connection and SQL Editor. Error code:',error.code || 'configuration');

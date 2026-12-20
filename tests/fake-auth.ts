@@ -18,12 +18,13 @@ export function fakeClient(cookies?:Cookies){
    return {data:(await testPool.query('SELECT uid FROM free_time.profiles WHERE auth_user_id=$1',[user()?.id||null])).rows[0]?.uid||null,error:null};
   },
   auth:{
+   admin:{async updateUserById(id:string,args:{email_confirm:boolean}){calls.push({operation:'admin.updateUserById',args:{id,...args}});const a=accounts.get(id);if(!a)return error('user_not_found',404);if(args.email_confirm){a.email_confirmed_at=new Date().toISOString();await testPool.query('UPDATE auth.users SET email_confirmed_at=$1 WHERE id=$2',[a.email_confirmed_at,id]);}return {data:{user:a},error:null};}},
    async signUp(args:{email:string;password:string;options:{data:unknown}}){
     calls.push({operation:'signUp',args});const id=randomUUID();
     if([...accounts.values()].some(a=>a.email===args.email))return {data:{user:null,session:null},error:null};
     try{await testPool.query('INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ($1,$2,$3)',[id,args.email,JSON.stringify(args.options.data)]);}catch{return error('unexpected_failure',500);}
-    const a={id,email:args.email,password:args.password,email_confirmed_at:null};accounts.set(id,a);
-    return {data:{user:a,session:null},error:null};
+    const a={id,email:args.email,password:args.password,email_confirmed_at:new Date().toISOString()};accounts.set(id,a);await testPool.query('UPDATE auth.users SET email_confirmed_at=$1 WHERE id=$2',[a.email_confirmed_at,id]);issue(id);
+    return {data:{user:a,session:{access_token:token}},error:null};
    },
    async signInWithPassword(args:{email:string;password:string}){
     calls.push({operation:'signInWithPassword',args});

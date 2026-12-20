@@ -10,7 +10,7 @@ const passwordOK=(password:unknown):password is string=>typeof password==='strin
 function failure(operation:string,error:{code?:string;status?:number;name?:string}){
  reportAuthError(operation,error);
  if(error.status===429)return reply({error:'요청이 너무 많습니다. 잠시 후 다시 시도해주세요.'},429);
- if(error.code==='email_not_confirmed')return reply({error:'이메일 인증을 완료한 후 로그인해주세요.'},403);
+ if(error.code==='email_not_confirmed')return reply({error:'계정 활성화가 완료되지 않았습니다. 관리자에게 확인해주세요.'},403);
  if(operation==='login'||operation==='password-check')return reply({error:'아이디 또는 비밀번호가 올바르지 않습니다.'},401);
  if(error.code==='weak_password')return reply({error:'더 강한 비밀번호를 입력해주세요.'},400);
  if(error.code==='user_already_exists')return reply({error:'이미 가입한 이메일입니다. 로그인하거나 비밀번호를 재설정해주세요.'},409);
@@ -32,14 +32,14 @@ export async function POST(req:Request){return withAuthCookies(req,async()=>{
  if(b.action==='register'){
   const handle=typeof b.handle==='string'?b.handle.trim().toLowerCase():'';
   if(!/^[a-z0-9_]{3,20}$/.test(handle)||typeof b.nickname!=='string'||!b.nickname.trim()||b.nickname.length>20||typeof b.color!=='string'||!/^#[0-9a-fA-F]{6}$/.test(b.color))return reply({error:'아이디, 닉네임과 색상을 확인해주세요.'},400);
-  if(!emailOK(b.email))return reply({error:'인증 메일을 받을 이메일 주소를 입력해주세요.'},400);
+  if(!emailOK(b.email))return reply({error:'이메일 주소를 입력해주세요.'},400);
   if(!passwordOK(b.password)||b.password!==b.confirmPassword)return reply({error:'비밀번호는 10~128자로 입력하고 확인란과 일치해야 합니다.'},400);
   const email=b.email.trim().toLowerCase();
   if(await database().prepare('SELECT 1 FROM blocked_emails WHERE email=?').bind(email).first())return reply({error:membershipMessage('banned'),code:'MEMBERSHIP_BANNED'},403);
   const {data,error}=await client.auth.signUp({email:b.email.trim().toLowerCase(),password:b.password,options:{data:{handle,nickname:b.nickname.trim(),color:b.color},emailRedirectTo:origin+'/auth/callback'}});
   if(error)return failure('register',error);
   if(data.session)await client.auth.signOut({scope:'local'});
-  return reply({ok:true,confirmationRequired:!data.session,approvalRequired:true,message:'가입신청을 접수했습니다. 요청한 브라우저에서 이메일 인증을 완료해주세요. 관리자 승인 후 로그인할 수 있습니다. 기존 신청 내역이 있다면 로그인하거나 다시 신청해주세요.'});
+  return reply({ok:true,confirmationRequired:false,approvalRequired:true,message:'가입신청을 접수했습니다. 이메일 인증은 필요하지 않습니다. 관리자가 승인하면 아이디와 비밀번호로 로그인할 수 있습니다.'});
  }
  if(b.action==='login'||b.action==='admin-login'||b.action==='reapply'){
   const handle=typeof b.handle==='string'?b.handle.trim().toLowerCase():'';
@@ -50,7 +50,7 @@ export async function POST(req:Request){return withAuthCookies(req,async()=>{
   const {data,error}=await client.auth.signInWithPassword({email,password:b.password});
   if(error?.code==='email_not_confirmed'){
    const pending=await database().prepare('SELECT m.status FROM memberships m JOIN profiles p ON p.uid=m.uid JOIN auth.users u ON u.id=p.auth_user_id WHERE lower(u.email)=?').bind(email.toLowerCase()).first<{status:string}>();
-   if(pending&&pending.status!=='approved')return reply({error:membershipMessage(pending.status)+' 이메일 인증도 완료해주세요.',code:'MEMBERSHIP_'+pending.status.toUpperCase()},403);
+   if(pending&&pending.status!=='approved')return reply({error:membershipMessage(pending.status),code:'MEMBERSHIP_'+pending.status.toUpperCase()},403);
   }
   if(error)return failure('login',error);
   const member=data.user?await membershipForAuth(data.user.id):null;

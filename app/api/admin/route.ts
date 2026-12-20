@@ -1,6 +1,7 @@
 import {database,sameOrigin} from '../../auth-server';
 import {withAuthCookies} from '../../../lib/server/supabase-auth';
 import {currentMembership} from '../../../lib/server/membership';
+import {supabaseAdmin} from '../../../lib/server/supabase-admin';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const reply=(body:unknown,status=200)=>Response.json(body,{status});
@@ -17,6 +18,12 @@ export async function POST(req:Request){return withAuthCookies(req,async()=>{
  const raw=await req.text();if(raw.length>4096)return reply({error:'입력 내용이 너무 깁니다.'},413);
  let b:Record<string,unknown>;try{b=JSON.parse(raw);if(!b||typeof b!=='object')throw Error();}catch{return reply({error:'잘못된 요청입니다.'},400);}
  if(!['approve','reject','role','ban','unban'].includes(String(b.action))||typeof b.uid!=='string'||!b.uid||b.uid.length>200||b.reason!==undefined&&(typeof b.reason!=='string'||b.reason.length>500))return reply({error:'요청 내용을 확인해주세요.'},400);
+ if(b.action==='approve'){
+  // Older applications may predate the no-confirmation Auth setting. Activate
+  // their Auth record through the supported Admin API before granting access.
+  const legacy=await database().prepare("SELECT p.auth_user_id FROM profiles p JOIN memberships m ON m.uid=p.uid JOIN auth.users u ON u.id=p.auth_user_id WHERE p.uid=? AND m.status='pending' AND u.email_confirmed_at IS NULL").bind(b.uid).first<{auth_user_id:string}>();
+  if(legacy){const {error}=await supabaseAdmin().auth.admin.updateUserById(legacy.auth_user_id,{email_confirm:true});if(error)throw error;}
+ }
  const result=await database().prepare('SELECT free_time.admin_membership_action(?,?,?,?,?) AS result').bind(actor.uid,String(b.action),b.uid,typeof b.role==='string'?b.role:'',typeof b.reason==='string'?b.reason.trim():'').first<{result:{ok?:boolean;error?:string;status?:number}}>();
  return reply(result?.result||{error:'처리 결과를 확인할 수 없습니다.'},result?.result.status||200);
 });}

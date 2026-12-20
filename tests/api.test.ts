@@ -51,10 +51,12 @@ beforeAll(async()=>{
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000100_free_time.sql',import.meta.url),'utf8'));
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000300_supabase_auth.sql',import.meta.url),'utf8'));
   await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000400_member_approval.sql',import.meta.url),'utf8'));
+  await call('/api/auth',undefined,{action:'register',handle:'site_admin',email:'resumetson@gmail.com',password,confirmPassword:password,nickname:'site_admin',color:'#2465c4'});
+  await pg.exec(readFileSync(new URL('../supabase/migrations/20261220000500_no_email_confirmation.sql',import.meta.url),'utf8'));
   for(const name of ['alice','bob','charlie']){
     const result=await call('/api/auth',undefined,{action:'register',handle:name,email:name+'@example.test',password,confirmPassword:password,nickname:name,color:'#2465c4'});
     expect(result.status,result.data.error).toBe(200);
-    expect(result.data.confirmationRequired).toBe(true);expect(result.cookie).toBe('');
+    expect(result.data.confirmationRequired).toBe(false);expect(result.data.approvalRequired).toBe(true);
     const account=[...accounts.values()].find(a=>a.email===name+'@example.test')!;
     const verified=await confirm.GET(new Request('http://localhost:3000/auth/confirm?type=signup&token_hash='+account.id));
     const user={cookie:verified.headers.get('set-cookie')!.split(';')[0],uid:'',handle:name};
@@ -86,10 +88,10 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await call('/api/auth',a,{action:'logout'},{origin:'https://elsewhere.example'})).status).toBe(403);
    requestRefresh();const refreshed=await call('/api/data',a);expect(refreshed.status).toBe(200);expect(refreshed.cookie).toContain('sb-test-auth-token=');
  });
- it('requires email confirmation and rolls back duplicate handles without attaching identities',async()=>{
+ it('requires administrator approval and rolls back duplicate handles without attaching identities',async()=>{
    const b={action:'register',handle:'pending',email:'pending@example.test',password,confirmPassword:password,nickname:'pending',color:'#2465c4'};
    expect((await call('/api/auth',undefined,{...b,email:''})).status).toBe(400);
-   expect((await call('/api/auth',undefined,b)).data.confirmationRequired).toBe(true);
+   expect((await call('/api/auth',undefined,b)).data.confirmationRequired).toBe(false);
    expect((await call('/api/auth',undefined,{action:'login',handle:b.handle,password})).status).toBe(403);
    const before=(await pg.query('SELECT * FROM auth.users')).rows.length;
    expect((await call('/api/auth',undefined,{...b,email:'another@example.test',handle:'ALICE'})).status).toBe(500);
@@ -194,6 +196,24 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await avatar.GET(new Request('http://localhost:3000/api/avatar?user='+a.uid))).status).toBe(401);
    expect((await call('/api/avatar',a,{action:'remove',uid:b.uid})).status).toBe(200);expect(photos.size).toBe(0);
  });
+ it('allows login after approval without opening any email link',async()=>{
+   const before=calls.filter(c=>c.operation==='verifyOtp').length;
+   const registration=await call('/api/auth',undefined,{action:'register',handle:'no_email',email:'no-email@example.test',password,confirmPassword:password,nickname:'No Email',color:'#2465c4'});
+   expect(registration.data).toMatchObject({confirmationRequired:false,approvalRequired:true});
+   const account=[...accounts.values()].find(a=>a.email==='no-email@example.test')!;
+   expect((await call('/api/auth',undefined,{action:'login',handle:'no_email',password})).data.code).toBe('MEMBERSHIP_PENDING');
+   const adminLogin=await call('/api/auth',undefined,{action:'admin-login',handle:'resumetson@gmail.com',password});
+   expect(adminLogin.status).toBe(200);
+   const operator={uid:'',handle:'site_admin',cookie:adminLogin.cookie.split(';')[0]};
+   expect((await call('/api/admin',operator,{action:'approve',uid:account.id})).status).toBe(200);
+   expect((await call('/api/auth',undefined,{action:'login',handle:'no_email',password})).status).toBe(200);
+   expect(calls.filter(c=>c.operation==='verifyOtp')).toHaveLength(before);
+ });
+ it('never grants new administrator privileges based on an unverified email or metadata',async()=>{
+   const id=randomUUID();
+   await pg.query('INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ($1,$2,$3)',[id,'resumetson@gmail.com',JSON.stringify({handle:'bootstrap_spoof',role:'admin',status:'approved'})]);
+   expect((await pg.query('SELECT role,status FROM free_time.memberships WHERE uid=$1',[id])).rows[0]).toEqual({role:'member',status:'pending'});
+ });
  it('supports administrator approval, rejection, roles, bans and explicit reapplication',async()=>{
    async function applicant(handle:string,email:string){
     const result=await call('/api/auth',undefined,{action:'register',handle,email,password,confirmPassword:password,nickname:handle,color:'#2465c4',role:'admin',status:'approved'});
@@ -220,8 +240,12 @@ describe('Next.js APIs backed by PostgreSQL',()=>{
    expect((await call('/api/data',users[1])).data.users.some((u:{uid:string})=>u.uid===member.uid)).toBe(false);
    const pending=(await call('/api/admin',owner)).data.members.find((m:{uid:string})=>m.uid===member.uid);
    expect(pending).toMatchObject({status:'pending',role:'member',email:'application@example.test',email_verified:true});
+   // A pre-existing applicant who never confirmed their email is activated on approval.
+   accounts.get(member.uid)!.email_confirmed_at=null;
+   await pg.query('UPDATE auth.users SET email_confirmed_at=NULL WHERE id=$1',[member.uid]);
    const approvals=await Promise.all([1,2].map(()=>review({action:'approve',uid:member.uid})));
    expect(approvals.map(r=>r.status).sort()).toEqual([200,409]);
+   expect(calls.some(c=>c.operation==='admin.updateUserById')).toBe(true);
    const admitted=await call('/api/auth',undefined,{action:'login',handle:member.handle,password});
    expect(admitted.status).toBe(200);expect(admitted.data.role).toBe('member');
    member.cookie=admitted.cookie.split(';')[0];
